@@ -9,6 +9,12 @@ import base64
 import os
 import json
 import lgs_manager as lm
+try:
+    import pdf_report
+    PDF_REPORT_AVAILABLE = True
+except ImportError:
+    pdf_report = None
+    PDF_REPORT_AVAILABLE = False
 
 try:
     import extra_streamlit_components as stx # YENİ EKLENDİ
@@ -411,6 +417,19 @@ st.markdown("""
     div[data-testid="stFormSubmitButton"] button:hover {
         background-color: #D81B60 !important;
         color: white !important;
+    }
+    div[data-testid="stDownloadButton"] button {
+        background-color: #FFFFFF !important;
+        color: #C2185B !important;
+        border: 2px solid #F06292 !important;
+        border-radius: 20px !important;
+        font-weight: bold !important;
+        box-shadow: 0 2px 5px rgba(233, 30, 99, 0.15);
+    }
+    div[data-testid="stDownloadButton"] button:hover {
+        background-color: #FCE4EC !important;
+        border-color: #D81B60 !important;
+        color: #880E4F !important;
     }
 
     /* Expander Header */
@@ -1492,6 +1511,52 @@ localElements.forEach(el => {{
                 # Pembe renkli bar chart
                 chart_data = dashboard_data.groupby("Ders")["Dogru"].sum()
                 st.bar_chart(chart_data, color="#EC407A")
+
+        # --- PDF RAPOR İNDİRME (GÜNLÜK / HAFTALIK) ---
+        if PDF_REPORT_AVAILABLE:
+            report_student_slug = active_student_filter if active_student_filter else "Tum_Ogrenciler"
+            report_exams = lm.get_student_exams(active_student_filter, api_url=webapp_url)
+            week_start = dashboard_date - timedelta(days=dashboard_date.weekday())
+            week_end = week_start + timedelta(days=6)
+
+            daily_pdf_bytes = pdf_report.generate_study_report_pdf(
+                df=df,
+                report_type="Günlük",
+                target_date=dashboard_date,
+                student_filter=active_student_filter,
+                exams=report_exams,
+                logo_path=logo_path if os.path.exists(logo_path) else None,
+            )
+            weekly_pdf_bytes = pdf_report.generate_study_report_pdf(
+                df=df,
+                report_type="Haftalık",
+                target_date=dashboard_date,
+                student_filter=active_student_filter,
+                exams=report_exams,
+                logo_path=logo_path if os.path.exists(logo_path) else None,
+            )
+
+            c_pdf1, c_pdf2 = st.columns(2)
+            with c_pdf1:
+                st.download_button(
+                    label=f"📄 Günlük Rapor PDF ({dashboard_date.strftime('%d.%m.%Y')})",
+                    data=daily_pdf_bytes,
+                    file_name=f"StudyBuddy_Gunluk_Rapor_{report_student_slug}_{dashboard_date.strftime('%Y-%m-%d')}.pdf",
+                    mime="application/pdf",
+                    use_container_width=True,
+                    key=f"pdf_daily_{report_student_slug}_{dashboard_date}",
+                )
+            with c_pdf2:
+                st.download_button(
+                    label=f"📅 Haftalık Rapor PDF ({week_start.strftime('%d.%m')} - {week_end.strftime('%d.%m.%Y')})",
+                    data=weekly_pdf_bytes,
+                    file_name=f"StudyBuddy_Haftalik_Rapor_{report_student_slug}_{week_start.strftime('%Y-%m-%d')}_{week_end.strftime('%Y-%m-%d')}.pdf",
+                    mime="application/pdf",
+                    use_container_width=True,
+                    key=f"pdf_weekly_{report_student_slug}_{week_start}",
+                )
+        else:
+            st.caption("ℹ️ PDF rapor çıktısı için `fpdf2` paketi kurulmalıdır (`pip install fpdf2`).")
 
     st.write("---")
 
