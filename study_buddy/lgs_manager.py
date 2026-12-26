@@ -1,6 +1,7 @@
 import os
 import json
 import uuid
+import time
 from datetime import datetime, date
 import requests
 import pandas as pd
@@ -287,13 +288,32 @@ def save_lgs_exams_local(exams):
         print(f"LGS yerel veri yazma hatası: {e}")
         return False
 
+# --- BELLEK İÇİ ÖNBELLEK (HER RERUN'DA TEKRAR API İSTEĞİ ATMAMAK İÇİN) ---
+_LGS_CACHE = {"data": None, "ts": 0.0, "api_url": None}
+_LGS_CACHE_TTL = 180.0  # 3 dakika
+
+
+def clear_lgs_cache():
+    _LGS_CACHE["data"] = None
+    _LGS_CACHE["ts"] = 0.0
+
+
 def load_lgs_exams(api_url=None, force_refresh=False):
     """
-    Tüm LGS denemelerini yükler.
-    - api_url varsa önce Google Sheets API'den çeker (?type=lgs).
-    - Başarılı olursa verileri yerel JSON dosyasına da yedekler/önbellekler.
+    Tüm LGS denemelerini yükler (3 dakikalık bellek önbellekli).
+    - Önbellek taze ise anında döner (0 ms).
+    - api_url varsa Google Sheets API'den çeker (?type=lgs) ve önbelleğe yazar.
     - api_url yoksa veya bağlantı hatası olursa yerel JSON dosyasından okur.
     """
+    now = time.time()
+    if (
+        not force_refresh
+        and _LGS_CACHE["data"] is not None
+        and _LGS_CACHE["api_url"] == api_url
+        and (now - _LGS_CACHE["ts"]) < _LGS_CACHE_TTL
+    ):
+        return list(_LGS_CACHE["data"])
+
     if api_url:
         try:
             sep = "&" if "?" in api_url else "?"
@@ -304,15 +324,25 @@ def load_lgs_exams(api_url=None, force_refresh=False):
                 if isinstance(raw_data, list):
                     cloud_data = [x for x in raw_data if _is_valid_lgs_exam(x)]
                     save_lgs_exams_local(cloud_data)
+                    _LGS_CACHE["data"] = list(cloud_data)
+                    _LGS_CACHE["ts"] = now
+                    _LGS_CACHE["api_url"] = api_url
                     return cloud_data
         except Exception as e:
             print(f"LGS Google Sheets veri okuma hatası (yerel dosya devrede): {e}")
-            
-    return load_lgs_exams_local()
+
+    local_data = load_lgs_exams_local()
+    _LGS_CACHE["data"] = list(local_data)
+    _LGS_CACHE["ts"] = now
+    _LGS_CACHE["api_url"] = api_url
+    return local_data
 
 def save_lgs_exams(exams, api_url=None):
     """LGS denemelerini hem yerel dosyaya hem de varsa Google Sheets'e kaydeder."""
     res_local = save_lgs_exams_local(exams)
+    _LGS_CACHE["data"] = list(exams)
+    _LGS_CACHE["ts"] = time.time()
+    _LGS_CACHE["api_url"] = api_url
     if api_url:
         try:
             payload = {"action": "sync_all_lgs", "exams": exams}
@@ -481,6 +511,9 @@ def add_exam(exam_obj, api_url=None):
     exams = [e for e in exams if e.get("id") != exam_obj.get("id")]
     exams.append(exam_obj)
     save_lgs_exams_local(exams)
+    _LGS_CACHE["data"] = list(exams)
+    _LGS_CACHE["ts"] = time.time()
+    _LGS_CACHE["api_url"] = api_url
     
     # 2. Google Sheets API'ye ekle
     if api_url:
@@ -524,6 +557,9 @@ def delete_exam(exam_id, api_url=None):
     exams = load_lgs_exams_local()
     new_exams = [e for e in exams if e.get("id") != exam_id]
     save_lgs_exams_local(new_exams)
+    _LGS_CACHE["data"] = list(new_exams)
+    _LGS_CACHE["ts"] = time.time()
+    _LGS_CACHE["api_url"] = api_url
     
     # 2. Buluttan sil
     if api_url:

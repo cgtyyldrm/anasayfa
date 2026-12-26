@@ -4,11 +4,13 @@ import pandas as pd
 from datetime import date, timedelta, datetime
 import requests
 import time
+import threading
 import random
 import pytz
 import base64
 import os
 import json
+from io import BytesIO
 import lgs_manager as lm
 try:
     import pdf_report
@@ -16,6 +18,18 @@ try:
 except ImportError:
     pdf_report = None
     PDF_REPORT_AVAILABLE = False
+
+
+@st.cache_data(ttl=180, show_spinner=False)
+def get_cached_study_pdf(report_type, target_date_iso, student_key, df_sig, exams_sig, _df, _exams, logo_file):
+    return pdf_report.generate_study_report_pdf(
+        df=_df,
+        report_type=report_type,
+        target_date=pd.to_datetime(target_date_iso).date(),
+        student_filter=None if student_key == "Tümü" else student_key,
+        exams=_exams,
+        logo_path=logo_file,
+    )
 
 try:
     import extra_streamlit_components as stx # YENİ EKLENDİ
@@ -48,13 +62,32 @@ except AttributeError:
     except AttributeError:
         st_fragment = lambda f: f
 
-# LOGO HANDLING
+# LOGO HANDLING (küçültülmüş ve bellek içi önbellekli - her yenilemede 6MB aktarımını önler)
+_LOGO_B64_CACHE = {}
+
 def get_base64_image(image_path):
+    if image_path in _LOGO_B64_CACHE:
+        return _LOGO_B64_CACHE[image_path]
     try:
-        with open(image_path, "rb") as img_file:
-            return base64.b64encode(img_file.read()).decode()
+        from PIL import Image
+        with Image.open(image_path) as img:
+            img = img.convert("RGBA")
+            img.thumbnail((180, 180), Image.Resampling.LANCZOS)
+            buf = BytesIO()
+            img.save(buf, format="PNG", optimize=True)
+            b64 = base64.b64encode(buf.getvalue()).decode()
+            _LOGO_B64_CACHE[image_path] = b64
+            return b64
     except FileNotFoundError:
         return None
+    except Exception:
+        try:
+            with open(image_path, "rb") as img_file:
+                b64 = base64.b64encode(img_file.read()).decode()
+                _LOGO_B64_CACHE[image_path] = b64
+                return b64
+        except FileNotFoundError:
+            return None
 
 # Construct absolute path to logo.png
 script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -146,6 +179,19 @@ st.markdown("""
 <style>
     /* Google Fonts import (Optional - Streamlit runs locally so maybe skipped, sticking to websafe) */
     @import url('https://fonts.googleapis.com/css2?family=Quicksand:wght@400;700&display=swap');
+
+    /* Ekran geçişlerinde soluklaşmayı (dimming) ve takılma hissini tamamen kaldır */
+    [data-stale="true"],
+    .stApp [data-stale="true"],
+    div[data-testid="stVerticalBlock"][data-stale="true"],
+    div[data-testid="stHorizontalBlock"][data-stale="true"],
+    div[data-testid="stElementContainer"][data-stale="true"] {
+        opacity: 1 !important;
+        transition: none !important;
+    }
+    [data-testid="stStatusWidget"] {
+        opacity: 0.45 !important;
+    }
 
     /* Main App Background - Baby Pink */
     [data-testid="stAppViewContainer"] {
@@ -539,7 +585,6 @@ def login_screen():
                         safe_cookie_set("study_buddy_user", username, days=30)
                         
                         st.toast(f"Hoş geldin {username}!", icon="👋")
-                        time.sleep(0.3)
                         rerun_app()
                     else:
                         st.error("Hatalı giriş bilgileri.")
@@ -564,7 +609,7 @@ def save_settings(settings):
         st.error(f"Ayarlar kaydedilemedi: {e}")
 
 # --- 5. Veri İşlemleri (API) ---
-@st.cache_data(ttl=60, show_spinner=False)
+@st.cache_data(ttl=300, show_spinner=False)
 def get_data():
     if "connections" not in st.secrets: return pd.DataFrame()
     url = st.secrets["connections"]["webapp_url"]
@@ -671,6 +716,24 @@ def edit_task(row_index, tarih, ders, konu):
             get_data.clear()
     except Exception as e:
          st.error(f"Bağlantı Hatası (Düzenleme): {e}")
+
+def update_task_progress_async(index, status, sure_saniye, dogru, yanlis, bos=0):
+    """Görev durumunu arka planda günceller (BAŞLA'ya basınca ekranı hiç bekletmez)."""
+    try:
+        url = st.secrets["connections"]["webapp_url"]
+    except Exception:
+        return
+    payload = {
+        "action": "complete", "rowIndex": index, "durum": status,
+        "sure": sure_saniye, "dogru": dogru, "yanlis": yanlis, "bos": bos
+    }
+    def _worker():
+        try:
+            requests.post(url, json=payload, timeout=25)
+        except Exception:
+            pass
+    threading.Thread(target=_worker, daemon=True).start()
+
 
 def update_task_progress(index, status, sure_saniye, dogru, yanlis, bos=0):
     url = st.secrets["connections"]["webapp_url"]
@@ -851,7 +914,8 @@ def admin_add_task_fragment(dashboard_date, active_student_filter):
         
         if st.button("Ekle", use_container_width=True, type="primary"):
             add_task(tarih_inp, kisi_inp, ders_inp, konu_inp, notlar=kaynak_inp)
-            st.success("Eklendi"); time.sleep(0.5); rerun_app()
+            st.toast("Görev eklendi!", icon="✅")
+            rerun_app()
 
 @st_fragment
 def student_free_study_fragment(today, user):
@@ -889,9 +953,7 @@ def student_free_study_fragment(today, user):
         
         if submitted:
             add_task(today, user, fs_ders, fs_konu, notlar=fs_kaynak_inp)
-            st.balloons()
-            st.success("Harikasın! Görev listene eklendi. 'Görevlerim' sekmesinden BAŞLA diyebilirsin. 🏃‍♀️")
-            time.sleep(1.5)
+            st.toast("Görev listene eklendi! 'Görevlerim' sekmesinden BAŞLA diyebilirsin. 🏃‍♀️", icon="🎉")
             rerun_app()
 
 @st_fragment
@@ -1008,7 +1070,6 @@ def main_app():
             reset_timer_state()
             st.session_state["authenticated_user"] = None
             st.session_state["logout_clicked"] = True
-            time.sleep(0.3)
             rerun_app()
 
     # --- ODAK EKRANI ---
@@ -1228,8 +1289,7 @@ def main_app():
                             st.session_state.check_goal_progress = True
 
                     reset_timer_state()
-                    st.balloons()
-                    time.sleep(1.0)
+                    st.toast("Harika! Çalışman kaydedildi. 🎉", icon="🏆")
                     rerun_app()
 
             st.write("")
@@ -1548,29 +1608,19 @@ localElements.forEach(el => {{
                 chart_data = dashboard_data.groupby("Ders")["Dogru"].sum()
                 st.bar_chart(chart_data, color="#EC407A")
 
-        # --- PDF RAPOR İNDİRME (GÜNLÜK / HAFTALIK) ---
+        # --- PDF RAPOR İNDİRME (GÜNLÜK / HAFTALIK - ÖNBELLEKLİ) ---
         if PDF_REPORT_AVAILABLE:
             report_student_slug = active_student_filter if active_student_filter else "Tum_Ogrenciler"
+            report_student_key = active_student_filter if active_student_filter else "Tümü"
             report_exams = lm.get_student_exams(active_student_filter, api_url=webapp_url)
             week_start = dashboard_date - timedelta(days=dashboard_date.weekday())
             week_end = week_start + timedelta(days=6)
+            df_sig = (len(df), int(df["Dogru"].sum()), int(df["Yanlis"].sum()), int(df["Bos"].sum())) if not df.empty else (0, 0, 0, 0)
+            exams_sig = (len(report_exams), sum(int(e.get("toplam_soru", 0) or 0) for e in report_exams))
+            active_logo = logo_path if os.path.exists(logo_path) else None
 
-            daily_pdf_bytes = pdf_report.generate_study_report_pdf(
-                df=df,
-                report_type="Günlük",
-                target_date=dashboard_date,
-                student_filter=active_student_filter,
-                exams=report_exams,
-                logo_path=logo_path if os.path.exists(logo_path) else None,
-            )
-            weekly_pdf_bytes = pdf_report.generate_study_report_pdf(
-                df=df,
-                report_type="Haftalık",
-                target_date=dashboard_date,
-                student_filter=active_student_filter,
-                exams=report_exams,
-                logo_path=logo_path if os.path.exists(logo_path) else None,
-            )
+            daily_pdf_bytes = get_cached_study_pdf("Günlük", dashboard_date.isoformat(), report_student_key, df_sig, exams_sig, df, report_exams, active_logo)
+            weekly_pdf_bytes = get_cached_study_pdf("Haftalık", dashboard_date.isoformat(), report_student_key, df_sig, exams_sig, df, report_exams, active_logo)
 
             c_pdf1, c_pdf2 = st.columns(2)
             with c_pdf1:
@@ -1630,8 +1680,7 @@ localElements.forEach(el => {{
                             edit_task(row.rowIndex, new_tarih, new_ders, new_konu)
                             st.session_state.edit_mode_index = None
                             st.toast("Başarıyla Güncellendi!")
-                            time.sleep(1)
-                            st.rerun()
+                            rerun_app()
                         if c_cancel.form_submit_button("İptal", icon=":material/close:", use_container_width=True):
                             st.session_state.edit_mode_index = None
                             st.rerun()
@@ -1672,8 +1721,7 @@ localElements.forEach(el => {{
                             if st.button("", icon=":material/delete:", key=f"btn_del_{row.rowIndex}", type="primary", use_container_width=True):
                                 delete_task(row.rowIndex)
                                 st.toast("Görev silindi!", icon=":material/delete:")
-                                time.sleep(1)
-                                st.rerun()
+                                rerun_app()
                     else:
                         if row.Durum != "Tamamlandı":
                             btn_txt = "DEVAM" if int(row.Sure or 0) > 0 else "BAŞLA"
@@ -1687,7 +1735,7 @@ localElements.forEach(el => {{
                                     yanlis=int(row.Yanlis or 0),
                                     bos=int(row.Bos or 0),
                                 )
-                                update_task_progress(int(row.rowIndex), "Çalışılıyor", int(row.Sure or 0), int(row.Dogru or 0), int(row.Yanlis or 0), int(row.Bos or 0))
+                                update_task_progress_async(int(row.rowIndex), "Çalışılıyor", int(row.Sure or 0), int(row.Dogru or 0), int(row.Yanlis or 0), int(row.Bos or 0))
                                 rerun_app()
                         else:
                             st.button("Bitti", disabled=True, key=f"d_{row.rowIndex}_{index}", use_container_width=True)
@@ -2167,10 +2215,8 @@ localElements.forEach(el => {{
                         dersler_data=dersler_payload
                     )
                     lm.add_exam(new_exam, api_url=webapp_url)
-                    st.balloons()
-                    st.success(f"🎉 '{final_name}' deneme sınavı başarıyla kaydedildi!")
-                    time.sleep(1.5)
-                    st.rerun()
+                    st.toast(f"🎉 '{final_name}' deneme sınavı başarıyla kaydedildi!")
+                    rerun_app()
 
         # --- SUB-TAB 5: TÜM DENEMELER ---
         with lgs_sub5:
@@ -2196,9 +2242,8 @@ localElements.forEach(el => {{
                                     
                                 if st.button("🗑️ Sil", key=f"del_ex_{ex.get('id')}", use_container_width=True):
                                     lm.delete_exam(ex.get('id'), api_url=webapp_url)
-                                    st.success("Deneme silindi.")
-                                    time.sleep(1)
-                                    st.rerun()
+                                    st.toast("Deneme silindi.", icon="🗑️")
+                                    rerun_app()
                                     
                         if st.session_state.get(f"editing_exam_{ex.get('id')}", False):
                             st.markdown("---")
@@ -2267,10 +2312,9 @@ localElements.forEach(el => {{
                                 ex["basari_yuzdesi"] = (tot_n / 90.0) * 100
                                 
                                 lm.update_exam(ex.get('id'), ex, api_url=webapp_url)
-                                st.success("Deneme başarıyla güncellendi!")
+                                st.toast("Deneme başarıyla güncellendi!", icon="✅")
                                 st.session_state[f"editing_exam_{ex.get('id')}"] = False
-                                time.sleep(1)
-                                st.rerun()
+                                rerun_app()
                                 
                             st.markdown("---")
                         with st.expander("🔍 Ders ve Konu Detaylarını Görüntüle"):
@@ -2393,11 +2437,11 @@ localElements.forEach(el => {{
                                     # We use 'add_task' but with status 'Kitap Bitti' and time 0
                                     url = st.secrets["connections"]["webapp_url"]
                                     payload = {"action": "add", "tarih": str(today), "kullanici": user, "ders": "Kitap Okuma", "konu": ab['name'], "durum": "Kitap Bitti", "notlar": "Tebrikler!", "sure": 0}
-                                    try: requests.post(url, json=payload)
+                                    try: requests.post(url, json=payload, timeout=20)
                                     except: pass
-                                    st.balloons()
-                                    time.sleep(1)
-                                    st.rerun()
+                                    get_data.clear()
+                                    st.toast("Kitap tamamlandı! Tebrikler! 🎉", icon="📘")
+                                    rerun_app()
                 else:
                     st.info("Şu an okuduğun bir kitap yok. Aşağıdan yeni bir kitap ekle!")
                 
@@ -2453,9 +2497,8 @@ localElements.forEach(el => {{
                     if st.form_submit_button("💾 Hedefi Kaydet", type="primary", use_container_width=True):
                         user_settings[user] = {"type": g_type, "target": g_target}
                         save_settings(user_settings)
-                        st.success("Hedefin başarıyla kaydedildi! 🎯")
-                        time.sleep(1)
-                        st.rerun()
+                        st.toast("Hedefin başarıyla kaydedildi! 🎯")
+                        rerun_app()
             
             if my_settings["type"] == "Haftalık":
                 start_date = today - timedelta(days=today.weekday())
