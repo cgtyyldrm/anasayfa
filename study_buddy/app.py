@@ -1,4 +1,5 @@
 import streamlit as st
+import streamlit.components.v1 as components
 import pandas as pd
 from datetime import date, timedelta, datetime
 import requests
@@ -20,7 +21,7 @@ try:
     import extra_streamlit_components as stx # YENİ EKLENDİ
 except Exception:
     class _FallbackCookieManager:
-        def __init__(self):
+        def __init__(self, key=None):
             if "_cookies" not in st.session_state:
                 st.session_state["_cookies"] = {}
         def get(self, cookie=None):
@@ -88,51 +89,49 @@ st.markdown(
     unsafe_allow_html=True
 )
 # -------------------------------------------
-# --- ANDROID & IOS EKRAN KORUMA SİSTEMİ (Mevcut tasarıma dokunmaz) ---
-st.markdown("""
-<script>
-    let wakeLock = null;
-
-    // 1. Ekran Kilidini İsteyen Fonksiyon
-    async function requestWakeLock() {
-        if ('wakeLock' in navigator) {
-            try {
-                wakeLock = await navigator.wakeLock.request('screen');
-                console.log('Ekran Kilidi: AKTİF');
-            } catch (err) {
-                console.log('Kilit Hatası:', err.name, err.message);
-            }
-        }
-    }
-
-    // 2. Android İçin Tetikleyici (Dokunma ile Kilidi Tazeler)
-    // Android Chrome, kullanıcı ekrana dokunmazsa kilidi bazen devreye sokmaz.
-    const reLock = async () => {
-        if (wakeLock === null && document.visibilityState === 'visible') {
-            await requestWakeLock();
-        }
-    };
-
-    // Kullanıcı ekrana her dokunduğunda veya kaydırdığında kilidi yenile
-    ['click', 'touchstart', 'scroll', 'keydown'].forEach(evt => 
-        document.addEventListener(evt, reLock, {passive: true})
-    );
-
-    // Sekme tekrar açıldığında (başka uygulamadan dönüldüğünde)
-    document.addEventListener('visibilitychange', async () => {
-        if (wakeLock !== null && document.visibilityState === 'visible') {
-            await requestWakeLock();
-        }
-    });
-
-    // İlk açılışta başlat
-    requestWakeLock();
-</script>
-""", unsafe_allow_html=True)
-# -------------------------------------------------------------------
-
 # --- Cookie Manager Kurulumu (Oturum Yönetimi) ---
-cookie_manager = stx.CookieManager()
+try:
+    cookie_manager = stx.CookieManager(key="study_buddy_cookie_mgr")
+except TypeError:
+    cookie_manager = stx.CookieManager()
+except Exception:
+    cookie_manager = None
+
+
+def safe_cookie_get(name):
+    if cookie_manager is None:
+        return None
+    try:
+        return cookie_manager.get(cookie=name)
+    except Exception:
+        return None
+
+
+def safe_cookie_set(name, value, days=30):
+    if cookie_manager is None:
+        return
+    try:
+        cookie_manager.set(name, value, expires_at=datetime.now() + timedelta(days=days))
+    except Exception:
+        pass
+
+
+def safe_cookie_delete(name):
+    if cookie_manager is None:
+        return
+    try:
+        cookie_manager.delete(name)
+    except Exception:
+        pass
+
+
+def rerun_app():
+    """Safely rerun the full Streamlit app even when called from inside a fragment."""
+    try:
+        st.rerun(scope="app")
+    except TypeError:
+        st.rerun()
+
 
 # --- Türkiye Saati Ayarı ---
 def get_turkey_time():
@@ -144,35 +143,6 @@ def get_turkey_time():
 
 # CSS Ayarları
 st.markdown("""
-<script>
-    // Robust Wake Lock API Wrapper
-    let wakeLock = null;
-
-    async function requestWakeLock() {
-        if ('wakeLock' in navigator) {
-            try {
-                wakeLock = await navigator.wakeLock.request('screen');
-                console.log('Wake Lock active!');
-
-                wakeLock.addEventListener('release', () => {
-                   console.log('Wake Lock released'); 
-                });
-            } catch (err) {
-                console.error(`${err.name}, ${err.message}`);
-            }
-        }
-    }
-
-    // Re-acquire lock when page comes back to visibility
-    document.addEventListener('visibilitychange', async () => {
-        if (wakeLock !== null && document.visibilityState === 'visible') {
-            await requestWakeLock();
-        }
-    });
-
-    // Request on load
-    requestWakeLock();
-</script>
 <style>
     /* Google Fonts import (Optional - Streamlit runs locally so maybe skipped, sticking to websafe) */
     @import url('https://fonts.googleapis.com/css2?family=Quicksand:wght@400;700&display=swap');
@@ -519,10 +489,16 @@ if "global_student_selection" not in st.session_state: st.session_state.global_s
 
 # --- OTURUM KONTROLÜ (COOKIE) ---
 # Sayfa yüklendiğinde çerez var mı diye bakıyoruz
-cookie_user = cookie_manager.get(cookie="study_buddy_user")
+cookie_user = safe_cookie_get("study_buddy_user")
 
-# Eğer çerez varsa ve session boşsa, session'ı doldur (Otomatik Giriş)
-if cookie_user and st.session_state.authenticated_user is None and not st.session_state.get("logout_clicked", False):
+# Eğer çerez varsa, geçerli bir kullanıcıysa ve session boşsa, session'ı doldur (Otomatik Giriş)
+valid_passwords = st.secrets.get("passwords", {}) if "passwords" in st.secrets else {}
+if (
+    cookie_user
+    and st.session_state.authenticated_user is None
+    and not st.session_state.get("logout_clicked", False)
+    and (not valid_passwords or cookie_user in valid_passwords)
+):
     st.session_state.authenticated_user = cookie_user
 
 MOTIVATION_QUOTES = [
@@ -535,10 +511,11 @@ MOTIVATION_QUOTES = [
 ]
 
 # --- 4. Giriş Ekranı ---
-@st_fragment
 def login_screen():
     st.markdown('<div class="main-title">📚 Study Buddy</div>', unsafe_allow_html=True)
-    st.markdown(f'<div class="sub-title">"{random.choice(MOTIVATION_QUOTES)}"</div>', unsafe_allow_html=True)
+    if "login_quote" not in st.session_state:
+        st.session_state.login_quote = random.choice(MOTIVATION_QUOTES)
+    st.markdown(f'<div class="sub-title">"{st.session_state.login_quote}"</div>', unsafe_allow_html=True)
     
     c1, c2, c3 = st.columns([1, 1, 1])
     with c2:
@@ -546,23 +523,24 @@ def login_screen():
             # Ribbon Title for Login Form
             st.markdown("<div style='text-align:center;'><div class='ribbon-title' style='margin-top:0px;'>✨ Giriş Yap</div></div>", unsafe_allow_html=True)
             with st.form("login_form"):
-                username = st.text_input("Kullanıcı Adı")
+                username_raw = st.text_input("Kullanıcı Adı")
                 password = st.text_input("Şifre", type="password")
                 
                 if st.form_submit_button("🚀 Giriş Yap", use_container_width=True):
+                    username = (username_raw or "").strip()
                     if "passwords" in st.secrets and username in st.secrets["passwords"] and \
-                       password == st.secrets["passwords"][username]:
+                       password == str(st.secrets["passwords"][username]):
                         
                         # Session'a kaydet
                         st.session_state["authenticated_user"] = username
                         st.session_state["logout_clicked"] = False
                         
                         # Çereze kaydet (30 gün geçerli)
-                        cookie_manager.set("study_buddy_user", username, expires_at=datetime.now() + timedelta(days=30))
+                        safe_cookie_set("study_buddy_user", username, days=30)
                         
                         st.toast(f"Hoş geldin {username}!", icon="👋")
-                        time.sleep(0.5)
-                        st.rerun()
+                        time.sleep(0.3)
+                        rerun_app()
                     else:
                         st.error("Hatalı giriş bilgileri.")
 
@@ -591,7 +569,7 @@ def get_data():
     if "connections" not in st.secrets: return pd.DataFrame()
     url = st.secrets["connections"]["webapp_url"]
     try:
-        response = requests.get(url)
+        response = requests.get(url, timeout=25)
         if response.status_code == 200:
             data = response.json()
             df = pd.DataFrame(data)
@@ -656,7 +634,7 @@ def add_task(tarih, kullanıcı, ders, konu, notlar=""):
     url = st.secrets["connections"]["webapp_url"]
     payload = {"action": "add", "tarih": str(tarih), "kullanici": kullanıcı, "ders": ders, "konu": konu, "durum": "Planlandı", "notlar": notlar}
     try: 
-        response = requests.post(url, json=payload, timeout=10)
+        response = requests.post(url, json=payload, timeout=25)
         if response.status_code != 200:
             st.error(f"Ekleme Hatası: {response.text}")
         else:
@@ -674,7 +652,7 @@ def delete_task(row_index):
     url = st.secrets["connections"]["webapp_url"]
     payload = {"action": "delete", "rowIndex": row_index}
     try: 
-        response = requests.post(url, json=payload, timeout=10)
+        response = requests.post(url, json=payload, timeout=25)
         if response.status_code != 200:
             st.error(f"Silme Hatası: {response.text}")
         else:
@@ -686,7 +664,7 @@ def edit_task(row_index, tarih, ders, konu):
     url = st.secrets["connections"]["webapp_url"]
     payload = {"action": "edit", "rowIndex": row_index, "tarih": str(tarih), "ders": ders, "konu": konu}
     try: 
-        response = requests.post(url, json=payload, timeout=10)
+        response = requests.post(url, json=payload, timeout=25)
         if response.status_code != 200:
             st.error(f"Düzenleme Hatası: {response.text}")
         else:
@@ -701,7 +679,7 @@ def update_task_progress(index, status, sure_saniye, dogru, yanlis, bos=0):
         "sure": sure_saniye, "dogru": dogru, "yanlis": yanlis, "bos": bos
     }
     try: 
-        response = requests.post(url, json=payload, timeout=10)
+        response = requests.post(url, json=payload, timeout=25)
         if response.status_code != 200:
             st.error(f"Güncelleme Hatası: {response.text}")
         else:
@@ -731,7 +709,7 @@ def log_task(tarih, kullanıcı, ders, konu, sure_saniye, dogru=0, yanlis=0, bos
         "dogru": dogru, "yanlis": yanlis, "bos": bos, "toplam": toplam
     }
     try:
-        response = requests.post(url, json=payload, timeout=10)
+        response = requests.post(url, json=payload, timeout=25)
         if response.status_code != 200:
              st.error(f"Log Hatası: {response.text}")
         else:
@@ -748,9 +726,44 @@ def log_task(tarih, kullanıcı, ders, konu, sure_saniye, dogru=0, yanlis=0, bos
          st.error(f"Bağlantı Hatası (Log): {e}")
 
 def format_timer_display(seconds):
-    mins, secs = divmod(int(seconds), 60)
+    total_sec = max(0, int(seconds or 0))
+    mins, secs = divmod(total_sec, 60)
     hours, mins = divmod(mins, 60)
     return f"{hours:02d}:{mins:02d}:{secs:02d}"
+
+
+def get_timer_elapsed_seconds():
+    """Safely compute elapsed seconds even if timer_start_time is None."""
+    accumulated = float(st.session_state.get("timer_accumulated") or 0)
+    if st.session_state.get("timer_running") and st.session_state.get("timer_start_time") is not None:
+        delta = max(0.0, time.time() - float(st.session_state.timer_start_time))
+        return accumulated + delta
+    return accumulated
+
+
+def reset_timer_state():
+    st.session_state.timer_active = False
+    st.session_state.timer_running = False
+    st.session_state.timer_start_time = None
+    st.session_state.timer_accumulated = 0
+    st.session_state.temp_dogru = 0
+    st.session_state.temp_yanlis = 0
+    st.session_state.temp_bos = 0
+    st.session_state.current_task_info = {}
+    st.session_state.pop("reading_duration", None)
+    st.session_state.pop("timer_just_finished", None)
+
+
+def start_timer_session(task_info, running=False, accumulated=0, dogru=0, yanlis=0, bos=0):
+    st.session_state.timer_active = True
+    st.session_state.timer_running = bool(running)
+    st.session_state.timer_start_time = time.time() if running else None
+    st.session_state.timer_accumulated = max(0, int(accumulated or 0))
+    st.session_state.temp_dogru = max(0, int(dogru or 0))
+    st.session_state.temp_yanlis = max(0, int(yanlis or 0))
+    st.session_state.temp_bos = max(0, int(bos or 0))
+    st.session_state.current_task_info = dict(task_info)
+    st.session_state.pop("timer_just_finished", None)
 
 def format_text_duration(seconds):
     seconds = int(seconds)
@@ -798,6 +811,7 @@ def check_achievements(df, user, today):
        max_daily = daily_sums.max()
        if max_daily > 0 and today_total > max_daily:
             achievements.append(f"🏆 YENİ REKOR! Bugüne kadarki en çok çalıştığın gün! ({format_text_duration(today_total)})")
+   return achievements
 
 @st_fragment
 def admin_add_task_fragment(dashboard_date, active_student_filter):
@@ -837,7 +851,7 @@ def admin_add_task_fragment(dashboard_date, active_student_filter):
         
         if st.button("Ekle", use_container_width=True, type="primary"):
             add_task(tarih_inp, kisi_inp, ders_inp, konu_inp, notlar=kaynak_inp)
-            st.success("Eklendi"); time.sleep(1); st.rerun()
+            st.success("Eklendi"); time.sleep(0.5); rerun_app()
 
 @st_fragment
 def student_free_study_fragment(today, user):
@@ -877,8 +891,8 @@ def student_free_study_fragment(today, user):
             add_task(today, user, fs_ders, fs_konu, notlar=fs_kaynak_inp)
             st.balloons()
             st.success("Harikasın! Görev listene eklendi. 'Görevlerim' sekmesinden BAŞLA diyebilirsin. 🏃‍♀️")
-            time.sleep(2)
-            st.rerun()
+            time.sleep(1.5)
+            rerun_app()
 
 @st_fragment
 def student_countdown_fragment():
@@ -916,21 +930,18 @@ def student_countdown_fragment():
             cd_konu = cd_konu_inp
             
         if st.button("⏳ Geri Sayımı Başlat", type="primary", use_container_width=True):
-            st.session_state.timer_active = True
-            st.session_state.timer_running = False
-            st.session_state.timer_start_time = None
-            st.session_state.timer_accumulated = 0
-            st.session_state.temp_dogru = 0
-            st.session_state.temp_yanlis = 0
-            st.session_state.temp_bos = 0
-            st.session_state.current_task_info = {
-                "ders": cd_ders, 
-                "konu": cd_konu, 
-                "is_countdown": True,
-                "target_duration": cd_sure,
-                "notlar": cd_kaynak_inp
-            }
-            st.rerun()
+            start_timer_session(
+                task_info={
+                    "ders": cd_ders,
+                    "konu": cd_konu,
+                    "is_countdown": True,
+                    "target_duration": int(cd_sure),
+                    "notlar": cd_kaynak_inp,
+                },
+                running=False,
+                accumulated=0,
+            )
+            rerun_app()
 
 def get_multiselect_topic_options(lesson):
     if lesson not in lm.LGS_CURRICULUM:
@@ -993,224 +1004,249 @@ def main_app():
         
         # --- GÜNCELLENMİŞ ÇIKIŞ YAP BUTONU ---
         if st.button("Çıkış Yap", use_container_width=True):
-            # 1. Çerezi sil
-            cookie_manager.delete("study_buddy_user")
-            # 2. Session state'i temizle
+            safe_cookie_delete("study_buddy_user")
+            reset_timer_state()
             st.session_state["authenticated_user"] = None
             st.session_state["logout_clicked"] = True
-            # 3. Bekle ve yenile
-            time.sleep(0.5)
-            st.rerun()
-
-            time.sleep(0.5)
-            st.rerun()
+            time.sleep(0.3)
+            rerun_app()
 
     # --- ODAK EKRANI ---
     if st.session_state.timer_active:
-        task = st.session_state.current_task_info
-        is_reading_mode = task.get('ders') == "Kitap Okuma"
-        is_countdown_mode = task.get('is_countdown', False)
-        
-        remaining = 0
-        # --- Wake Lock Injection for Mobile (Keep Screen On) ---
-        # We inject this every rerun if timer is active to ensure lock is requested
-        st.markdown("""
-            <script>
-            async function triggerWakeLock() {
-                try {
-                    const wakeLock = await navigator.wakeLock.request('screen');
-                    console.log('Wake Lock Re-triggered');
-                } catch (err) { console.log(err); }
-            }
-            triggerWakeLock();
-            </script>
-        """, unsafe_allow_html=True)
+        task = st.session_state.get("current_task_info") or {}
+        if not task or not task.get("ders"):
+            reset_timer_state()
+            rerun_app()
+
+        is_reading_mode = task.get("ders") == "Kitap Okuma"
+        is_countdown_mode = bool(task.get("is_countdown", False))
+        task_ders = str(task.get("ders", ""))
+        task_konu = str(task.get("konu", ""))
 
         c_focus_1, c_focus_2, c_focus_3 = st.columns([1, 2, 1])
         with c_focus_2:
-            st.markdown(f"<div style='text-align:center; font-size: 2rem; font-weight:bold;'>{( '📖' if is_reading_mode else '🎯' )} {task['ders']}</div>", unsafe_allow_html=True)
-            st.markdown(f"<div style='text-align:center; color:gray;'>{task['konu']}</div>", unsafe_allow_html=True)
+            st.markdown(f"<div style='text-align:center; font-size: 2rem; font-weight:bold;'>{('📖' if is_reading_mode else '🎯')} {task_ders}</div>", unsafe_allow_html=True)
+            st.markdown(f"<div style='text-align:center; color:gray;'>{task_konu}</div>", unsafe_allow_html=True)
             st.divider()
-
-            # --- SAYAÇ FRAGMENTİ ---
-            @st.fragment(run_every=1)
-            def live_timer():
-                if not st.session_state.timer_active:
-                    return
-                current_time = time.time()
-                remaining = 0
-                
-                if is_reading_mode or is_countdown_mode:
-                    if is_reading_mode:
-                        target_seconds = st.session_state.get("reading_duration", 15) * 60
-                    else:
-                        target_seconds = task.get("target_duration", 15) * 60
-                    
-                    elapsed_since_start = (current_time - st.session_state.timer_start_time) if st.session_state.timer_running else 0
-                    total_elapsed = st.session_state.timer_accumulated + elapsed_since_start
-                    remaining = max(0, target_seconds - total_elapsed)
-                    
-                    if remaining == 0 and st.session_state.timer_running:
-                         st.session_state.timer_running = False
-                         st.session_state.timer_accumulated = total_elapsed
-                         st.session_state.timer_just_finished = True
-                         st.rerun()
-                         
-                    st.markdown(f"<div style='text-align: center; font-size: 80px; color: #D81B60;' class='timer-font'>{format_timer_display(remaining)}</div>", unsafe_allow_html=True)
-                else:
-                    elapsed = st.session_state.timer_accumulated + (current_time - st.session_state.timer_start_time) if st.session_state.timer_running else st.session_state.timer_accumulated
-                    st.markdown(f"<div style='text-align: center; font-size: 80px; color: #D81B60;' class='timer-font'>{format_timer_display(elapsed)}</div>", unsafe_allow_html=True)
 
             if is_reading_mode:
                 if "reading_duration" not in st.session_state:
-                    st.session_state.reading_duration = 15 # Default
-                if not st.session_state.timer_running and st.session_state.timer_accumulated == 0:
-                     st.info("Ne kadar kitap okuyacaksın?")
-                     dur = st.slider("Süre (Dakika)", 5, 60, 15, step=5)
-                     st.session_state.reading_duration = dur
-                     
-            if st.session_state.get("timer_just_finished", False):
-                 st.session_state.timer_just_finished = False
-                 st.balloons()
-                 st.success("🎉 SÜRE DOLDU! Harikasın!")
-                 js_alert = """
-                    <script>
-                        if (navigator.vibrate) {
-                            navigator.vibrate([500, 200, 500, 200, 1000]);
-                        }
-                        var overlay = document.createElement('div');
-                        overlay.style.position = 'fixed';
-                        overlay.style.top = '0';
-                        overlay.style.left = '0';
-                        overlay.style.width = '100vw';
-                        overlay.style.height = '100vh';
-                        overlay.style.zIndex = '99999';
-                        overlay.style.pointerEvents = 'none';
-                        overlay.style.backgroundColor = 'rgba(233, 30, 99, 0.5)';
-                        overlay.style.animation = 'flashAnimation 1s infinite';
-                        document.body.appendChild(overlay);
+                    st.session_state.reading_duration = 15
+                if not st.session_state.timer_running and (st.session_state.timer_accumulated or 0) == 0:
+                    st.info("Ne kadar kitap okuyacaksın?")
+                    dur = st.slider("Süre (Dakika)", 5, 60, int(st.session_state.reading_duration), step=5, key="reading_dur_slider")
+                    st.session_state.reading_duration = int(dur)
 
-                        var style = document.createElement('style');
-                        style.innerHTML = `
-                            @keyframes flashAnimation {
-                                0% { background-color: rgba(233, 30, 99, 0.0); }
-                                50% { background-color: rgba(233, 30, 99, 0.6); }
-                                100% { background-color: rgba(233, 30, 99, 0.0); }
-                            }
-                        `;
-                        document.head.appendChild(style);
+            # Sunucu tarafı güvenli süre hesabı
+            elapsed_now = get_timer_elapsed_seconds()
+            target_seconds = 0
+            if is_reading_mode:
+                target_seconds = int(st.session_state.get("reading_duration", 15)) * 60
+            elif is_countdown_mode:
+                target_seconds = int(task.get("target_duration", 15)) * 60
 
-                        setTimeout(() => {
-                            document.body.removeChild(overlay);
-                        }, 5000);
-                    </script>
-                 """
-                 st.markdown(js_alert, unsafe_allow_html=True)
-                 st.toast("⏰ SÜRE DOLDU!", icon="🚨")
+            countdown_already_done = (
+                (is_reading_mode or is_countdown_mode)
+                and target_seconds > 0
+                and elapsed_now >= target_seconds
+            )
+            if countdown_already_done and st.session_state.timer_running:
+                st.session_state.timer_running = False
+                st.session_state.timer_accumulated = target_seconds
+                st.session_state.timer_start_time = None
+                elapsed_now = float(target_seconds)
 
-            live_timer()
+            # --- İSTEMCİ TARAFLI CANLI SAYAÇ (Sunucuyu her saniye yormadan, kopmasız çalışır) ---
+            timer_is_running_js = "true" if st.session_state.timer_running else "false"
+            is_countdown_js = "true" if (is_reading_mode or is_countdown_mode) else "false"
+            initial_display = format_timer_display(
+                max(0, target_seconds - elapsed_now) if (is_reading_mode or is_countdown_mode) else elapsed_now
+            )
+            timer_html = f"""
+            <div id="sb-timer-wrap" style="text-align:center; font-family: 'Quicksand', 'Comic Sans MS', monospace; padding: 6px 0;">
+                <div id="sb-timer-display" style="font-size: 72px; font-weight: 800; color: #D81B60; text-shadow: 2px 2px 0px #F8BBD0; line-height: 1.15;">
+                    {initial_display}
+                </div>
+                <div id="sb-timer-status" style="margin-top: 8px; font-size: 16px; font-weight: 700; color: #AD1457; min-height: 24px;">
+                    {"🎉 SÜRE DOLDU! Aşağıdan Kaydet ve Bitir'e basabilirsin." if countdown_already_done else ("🔥 Sayaç çalışıyor..." if st.session_state.timer_running else "⏸️ Beklemede")}
+                </div>
+            </div>
+            <style>
+                @keyframes sbFlash {{
+                    0% {{ background-color: rgba(233, 30, 99, 0.0); }}
+                    50% {{ background-color: rgba(233, 30, 99, 0.18); }}
+                    100% {{ background-color: rgba(233, 30, 99, 0.0); }}
+                }}
+                .sb-done-flash {{
+                    border-radius: 16px;
+                    animation: sbFlash 1s ease-in-out 5;
+                }}
+            </style>
+            <script>
+                (function() {{
+                    const isRunning = {timer_is_running_js};
+                    const isCountdown = {is_countdown_js};
+                    const targetSeconds = {int(target_seconds)};
+                    const baseElapsed = {float(elapsed_now):.3f};
+                    const mountMs = Date.now();
+                    let finishedNotified = {("true" if countdown_already_done else "false")};
+
+                    function fmt(sec) {{
+                        const s = Math.max(0, Math.floor(sec));
+                        const h = Math.floor(s / 3600);
+                        const m = Math.floor((s % 3600) / 60);
+                        const r = s % 60;
+                        return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0');
+                    }}
+
+                    const disp = document.getElementById('sb-timer-display');
+                    const statusEl = document.getElementById('sb-timer-status');
+                    const wrapEl = document.getElementById('sb-timer-wrap');
+
+                    function tick() {{
+                        const elapsed = isRunning ? (baseElapsed + (Date.now() - mountMs) / 1000.0) : baseElapsed;
+                        if (isCountdown) {{
+                            const rem = Math.max(0, targetSeconds - elapsed);
+                            disp.textContent = fmt(rem);
+                            if (rem <= 0 && !finishedNotified) {{
+                                finishedNotified = true;
+                                statusEl.textContent = "🎉 SÜRE DOLDU! Aşağıdan Kaydet ve Bitir'e basabilirsin.";
+                                wrapEl.classList.add('sb-done-flash');
+                                try {{
+                                    if (navigator.vibrate) navigator.vibrate([400, 200, 400, 200, 800]);
+                                }} catch (e) {{}}
+                            }}
+                        }} else {{
+                            disp.textContent = fmt(elapsed);
+                        }}
+                    }}
+
+                    tick();
+                    if (isRunning) {{
+                        setInterval(tick, 500);
+                    }}
+
+                    // Mobil ekran kilidi koruma (tek güvenli instance)
+                    let sbWakeLock = null;
+                    async function acquireWakeLock() {{
+                        try {{
+                            if ('wakeLock' in navigator && isRunning) {{
+                                sbWakeLock = await navigator.wakeLock.request('screen');
+                            }}
+                        }} catch (e) {{}}
+                    }}
+                    acquireWakeLock();
+                    document.addEventListener('visibilitychange', () => {{
+                        if (document.visibilityState === 'visible' && isRunning) {{
+                            acquireWakeLock();
+                        }}
+                    }});
+                }})();
+            </script>
+            """
+            components.html(timer_html, height=130)
+
+            if countdown_already_done:
+                st.success("🎉 SÜRE DOLDU! Harikasın!")
 
             if not is_reading_mode:
                 c_input1, c_input2, c_input3 = st.columns(3)
                 with c_input1:
-                    d_input = st.number_input("✅ Doğru", min_value=0, step=1, value=st.session_state.temp_dogru)
-                    st.session_state.temp_dogru = d_input
+                    d_input = st.number_input("✅ Doğru", min_value=0, step=1, value=int(st.session_state.get("temp_dogru") or 0), key="timer_dogru_inp")
+                    st.session_state.temp_dogru = int(d_input)
                 with c_input2:
-                    y_input = st.number_input("❌ Yanlış", min_value=0, step=1, value=st.session_state.temp_yanlis)
-                    st.session_state.temp_yanlis = y_input
+                    y_input = st.number_input("❌ Yanlış", min_value=0, step=1, value=int(st.session_state.get("temp_yanlis") or 0), key="timer_yanlis_inp")
+                    st.session_state.temp_yanlis = int(y_input)
                 with c_input3:
-                    b_input = st.number_input("⚪ Boş", min_value=0, step=1, value=st.session_state.temp_bos)
-                    st.session_state.temp_bos = b_input
+                    b_input = st.number_input("⚪ Boş", min_value=0, step=1, value=int(st.session_state.get("temp_bos") or 0), key="timer_bos_inp")
+                    st.session_state.temp_bos = int(b_input)
                 st.caption(f"Toplam Çözülen: **{st.session_state.temp_dogru + st.session_state.temp_yanlis + st.session_state.temp_bos}** (Doğru + Yanlış + Boş)")
             else:
-                 st.info("Kitap okuma saati! Sessiz ve odaklanmış kalalım. 🤫")
+                st.info("Kitap okuma saati! Sessiz ve odaklanmış kalalım. 🤫")
 
             st.write("")
             col_btn1, col_btn2 = st.columns(2)
             with col_btn1:
                 if st.session_state.timer_running:
-                    if st.button("⏸️ Mola Ver", use_container_width=True):
-                        st.session_state.timer_accumulated += (time.time() - st.session_state.timer_start_time)
+                    if st.button("⏸️ Mola Ver", use_container_width=True, key="timer_pause_btn"):
+                        st.session_state.timer_accumulated = int(get_timer_elapsed_seconds())
+                        st.session_state.timer_start_time = None
                         st.session_state.timer_running = False
-                        st.rerun()
+                        rerun_app()
                 else:
-                    btn_text = "▶️ Başla" if st.session_state.timer_accumulated == 0 else "▶️ Devam Et"
-                    if (is_reading_mode or is_countdown_mode) and st.session_state.timer_accumulated > 0:
-                         if is_reading_mode:
-                             target_seconds = st.session_state.get("reading_duration", 15) * 60
-                         else:
-                             target_seconds = task.get("target_duration", 15) * 60
-                         if target_seconds - st.session_state.timer_accumulated <= 0:
-                             pass # Completed, don't show Resume
-                         else:
-                             if st.button(btn_text, type="primary", use_container_width=True):
-                                 st.session_state.timer_start_time = time.time()
-                                 st.session_state.timer_running = True
-                                 st.rerun()
-                    else:
-                        if st.button(btn_text, type="primary", use_container_width=True):
+                    btn_text = "▶️ Başla" if (st.session_state.timer_accumulated or 0) == 0 else "▶️ Devam Et"
+                    if not countdown_already_done:
+                        if st.button(btn_text, type="primary", use_container_width=True, key="timer_resume_btn"):
                             st.session_state.timer_start_time = time.time()
                             st.session_state.timer_running = True
-                            st.rerun()
-            
+                            rerun_app()
+
             with col_btn2:
-                # Finish Logic
                 finish_label = "🏁 Bitir"
-                if is_reading_mode or is_countdown_mode: 
-                    _t_sec = st.session_state.get("reading_duration", 15) * 60 if is_reading_mode else task.get("target_duration", 15) * 60
-                    if _t_sec - st.session_state.timer_accumulated <= 0 and st.session_state.timer_accumulated > 0:
+                if is_reading_mode or is_countdown_mode:
+                    if countdown_already_done:
                         finish_label = "✅ SÜRE BİTTİ - KAYDET VE BİTİR"
                     elif is_reading_mode:
                         finish_label = "✅ Okumayı Bitir"
                     else:
                         finish_label = "🏁 Testi Bitir"
-                
-                if st.button(finish_label, type="primary", use_container_width=True):
-                    final_sec = st.session_state.timer_accumulated + (time.time() - st.session_state.timer_start_time) if st.session_state.timer_running else st.session_state.timer_accumulated
-                    
+
+                if st.button(finish_label, type="primary", use_container_width=True, key="timer_finish_btn"):
+                    final_sec = int(get_timer_elapsed_seconds())
+                    if (is_reading_mode or is_countdown_mode) and target_seconds > 0:
+                        final_sec = min(final_sec, target_seconds) if final_sec > target_seconds else final_sec
+
                     if task.get("is_reading_session", False):
-                         # Direct Log for Library Session
-                         log_task(today, user, task['ders'], task['konu'], int(final_sec))
+                        log_task(today, user, task_ders, task_konu, final_sec)
                     elif task.get("is_countdown", False):
-                         log_task(today, user, task['ders'], task['konu'], int(final_sec), st.session_state.temp_dogru, st.session_state.temp_yanlis, st.session_state.temp_bos, task.get("notlar", "Süreli Soru"))
+                        log_task(
+                            today, user, task_ders, task_konu, final_sec,
+                            int(st.session_state.temp_dogru),
+                            int(st.session_state.temp_yanlis),
+                            int(st.session_state.temp_bos),
+                            task.get("notlar", "Süreli Soru"),
+                        )
+                    elif "index" in task:
+                        update_task_progress(
+                            task["index"], "Tamamlandı", final_sec,
+                            int(st.session_state.temp_dogru),
+                            int(st.session_state.temp_yanlis),
+                            int(st.session_state.temp_bos),
+                        )
                     else:
-                        # Update Task Progress for Normal Tasks
-                        update_task_progress(task['index'], "Tamamlandı", int(final_sec), st.session_state.temp_dogru, st.session_state.temp_yanlis, st.session_state.temp_bos)
-                    
-                    if task.get("ders") != "Kitap Okuma":
-                         added_qs = st.session_state.temp_dogru + st.session_state.temp_yanlis + st.session_state.temp_bos
-                         if added_qs > 0:
-                             st.session_state.check_goal_progress = True
-                    
-                    st.session_state.timer_active = False
-                    st.session_state.timer_running = False
-                    st.session_state.timer_accumulated = 0
-                    st.session_state.temp_dogru = 0
-                    st.session_state.temp_yanlis = 0
-                    st.session_state.temp_bos = 0
-                    if "reading_duration" in st.session_state: del st.session_state.reading_duration
-                    st.balloons(); time.sleep(1.5); st.rerun()
+                        log_task(
+                            today, user, task_ders, task_konu, final_sec,
+                            int(st.session_state.temp_dogru),
+                            int(st.session_state.temp_yanlis),
+                            int(st.session_state.temp_bos),
+                            task.get("notlar", "Çalışma"),
+                        )
+
+                    if task_ders != "Kitap Okuma":
+                        added_qs = int(st.session_state.temp_dogru) + int(st.session_state.temp_yanlis) + int(st.session_state.temp_bos)
+                        if added_qs > 0:
+                            st.session_state.check_goal_progress = True
+
+                    reset_timer_state()
+                    st.balloons()
+                    time.sleep(1.0)
+                    rerun_app()
 
             st.write("")
-            # Save for Later (Not relevant for Reading Mode usually, but kept for consistency)
-            if not is_reading_mode and not is_countdown_mode and st.button("💾 Kaydet ve Çık (Bitmedi)", use_container_width=True):
-                final_sec = st.session_state.timer_accumulated + (time.time() - st.session_state.timer_start_time) if st.session_state.timer_running else st.session_state.timer_accumulated
-                update_task_progress(task['index'], "Beklemede", int(final_sec), st.session_state.temp_dogru, st.session_state.temp_yanlis, st.session_state.temp_bos)
-                st.session_state.timer_active = False
-                st.session_state.timer_running = False
-                st.session_state.timer_accumulated = 0
-                st.session_state.temp_dogru = 0
-                st.session_state.temp_yanlis = 0
-                st.session_state.temp_bos = 0
-                st.rerun()
-            elif (is_reading_mode or is_countdown_mode) and st.button("🔙 İptal / Çık", use_container_width=True):
-                 st.session_state.timer_active = False
-                 st.session_state.timer_running = False
-                 st.session_state.temp_dogru = 0
-                 st.session_state.temp_yanlis = 0
-                 st.session_state.temp_bos = 0
-                 if "reading_duration" in st.session_state: del st.session_state.reading_duration
-                 st.rerun()
+            if not is_reading_mode and not is_countdown_mode and st.button("💾 Kaydet ve Çık (Bitmedi)", use_container_width=True, key="timer_save_exit_btn"):
+                final_sec = int(get_timer_elapsed_seconds())
+                if "index" in task:
+                    update_task_progress(
+                        task["index"], "Beklemede", final_sec,
+                        int(st.session_state.temp_dogru),
+                        int(st.session_state.temp_yanlis),
+                        int(st.session_state.temp_bos),
+                    )
+                reset_timer_state()
+                rerun_app()
+            elif (is_reading_mode or is_countdown_mode) and st.button("🔙 İptal / Çık", use_container_width=True, key="timer_cancel_btn"):
+                reset_timer_state()
+                rerun_app()
 
         return
 
@@ -1582,7 +1618,7 @@ localElements.forEach(el => {{
                     st.info(f"Düzenleniyor: {row.Kullanıcı} - {row.Ders}")
                     with st.form(f"edit_form_{index}"):
                         c_edit1, c_edit2, c_edit3 = st.columns(3)
-                        ders_list = ["Matematik", "Fen Bilimleri", "Türkçe", "Sosyal Bilgiler" if row["Kullanıcı"] == "Ela" else "İnkılap Tarihi", "Hayat Bilgisi", "İngilizce", "Din Kültürü", "Kitap Okuma", "Diğer"]
+                        ders_list = ["Matematik", "Fen Bilimleri", "Türkçe", "Sosyal Bilgiler" if row.Kullanıcı == "Ela" else "İnkılap Tarihi", "Hayat Bilgisi", "İngilizce", "Din Kültürü", "Kitap Okuma", "Diğer"]
                         current_ders_idx = ders_list.index(row.Ders) if row.Ders in ders_list else 0
                         
                         new_tarih = c_edit1.date_input("Tarih", value=row.Tarih)
@@ -1640,21 +1676,21 @@ localElements.forEach(el => {{
                                 st.rerun()
                     else:
                         if row.Durum != "Tamamlandı":
-                            btn_txt = "DEVAM" if row.Sure > 0 else "BAŞLA"
-                            btn_style = "primary" if row.Sure > 0 else "secondary"
-                            if st.button(btn_txt, key=f"b_{index}", type=btn_style, use_container_width=True):
-                                st.session_state.timer_active = True
-                                st.session_state.timer_running = True
-                                st.session_state.timer_start_time = time.time()
-                                st.session_state.timer_accumulated = row.Sure
-                                st.session_state.temp_dogru = row.Dogru
-                                st.session_state.temp_yanlis = row.Yanlis
-                                st.session_state.temp_bos = row.Bos
-                                st.session_state.current_task_info = {"index": row.rowIndex, "ders": row.Ders, "konu": row.Konu}
-                                update_task_progress(row.rowIndex, "Çalışılıyor", row.Sure, row.Dogru, row.Yanlis, row.Bos)
-                                st.rerun()
+                            btn_txt = "DEVAM" if int(row.Sure or 0) > 0 else "BAŞLA"
+                            btn_style = "primary" if int(row.Sure or 0) > 0 else "secondary"
+                            if st.button(btn_txt, key=f"b_{row.rowIndex}_{index}", type=btn_style, use_container_width=True):
+                                start_timer_session(
+                                    task_info={"index": int(row.rowIndex), "ders": str(row.Ders), "konu": str(row.Konu)},
+                                    running=True,
+                                    accumulated=int(row.Sure or 0),
+                                    dogru=int(row.Dogru or 0),
+                                    yanlis=int(row.Yanlis or 0),
+                                    bos=int(row.Bos or 0),
+                                )
+                                update_task_progress(int(row.rowIndex), "Çalışılıyor", int(row.Sure or 0), int(row.Dogru or 0), int(row.Yanlis or 0), int(row.Bos or 0))
+                                rerun_app()
                         else:
-                            st.button("Bitti", disabled=True, key=f"d_{index}", use_container_width=True)
+                            st.button("Bitti", disabled=True, key=f"d_{row.rowIndex}_{index}", use_container_width=True)
                 
                 st.divider()
 
@@ -2341,17 +2377,16 @@ localElements.forEach(el => {{
                             with c_b_3:
                                 b_start, b_finish = st.columns(2)
                                 if b_start.button("Oku", key=f"read_{ab['name']}", type="primary", use_container_width=True):
-                                     st.session_state.timer_active = True
-                                     st.session_state.timer_running = False # Wait for user to start in focus screen
-                                     st.session_state.timer_start_time = None
-                                     st.session_state.timer_accumulated = 0
-                                     # Special Flag for Reading Session
-                                     st.session_state.current_task_info = {
-                                         "ders": "Kitap Okuma", 
-                                         "konu": ab['name'], 
-                                         "is_reading_session": True
-                                     }
-                                     st.rerun()
+                                    start_timer_session(
+                                        task_info={
+                                            "ders": "Kitap Okuma",
+                                            "konu": ab["name"],
+                                            "is_reading_session": True,
+                                        },
+                                        running=False,
+                                        accumulated=0,
+                                    )
+                                    rerun_app()
                                      
                                 if b_finish.button("Bitir", key=f"fin_{ab['name']}", use_container_width=True):
                                     # Log "Kitap Bitti" status
@@ -2379,17 +2414,17 @@ localElements.forEach(el => {{
                 st.markdown("#### ➕ Yeni Kitap Ekle")
                 new_book_name = st.text_input("Kitap Adı")
                 if st.form_submit_button("Başla", use_container_width=True, type="primary"):
-                    if new_book_name:
-                         st.session_state.timer_active = True
-                         st.session_state.timer_running = False
-                         st.session_state.timer_start_time = None
-                         st.session_state.timer_accumulated = 0
-                         st.session_state.current_task_info = {
-                             "ders": "Kitap Okuma", 
-                             "konu": new_book_name, 
-                             "is_reading_session": True
-                         }
-                         st.rerun()
+                    if new_book_name and new_book_name.strip():
+                        start_timer_session(
+                            task_info={
+                                "ders": "Kitap Okuma",
+                                "konu": new_book_name.strip(),
+                                "is_reading_session": True,
+                            },
+                            running=False,
+                            accumulated=0,
+                        )
+                        rerun_app()
                     else:
                         st.warning("Lütfen bir kitap adı giriniz.")
 
