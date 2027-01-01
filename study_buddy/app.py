@@ -1149,6 +1149,82 @@ def get_topic_options(lesson):
     options.extend(curriculum)
     return options
 
+LGS_EXAM_DATE = date(2027, 6, 13)
+
+def render_lgs_countdown(today, compact=False):
+    days_left = (LGS_EXAM_DATE - today).days
+    if days_left > 0:
+        weeks, rem_days = divmod(days_left, 7)
+        sub_detail = f"{weeks} hafta {rem_days} gün" if rem_days else f"{weeks} hafta"
+        if compact:
+            st.markdown(f"""
+            <div style="
+                background: linear-gradient(135deg, #FCE4EC 0%, #F8BBD0 100%);
+                border: 2px solid #EC407A;
+                border-radius: 14px;
+                padding: 12px 10px;
+                text-align: center;
+                box-shadow: 0 3px 8px rgba(233, 30, 99, 0.14);
+                margin: 4px 0;
+            ">
+                <div style="font-size: 0.78rem; font-weight: 700; color: #AD1457; letter-spacing: 0.5px;">🎯 LGS 2027 GERİ SAYIM</div>
+                <div style="font-size: 2rem; font-weight: 900; color: #880E4F; line-height: 1.15; margin: 4px 0;">{days_left} GÜN</div>
+                <div style="font-size: 0.78rem; font-weight: 600; color: #C2185B;">{sub_detail} • 13 Haziran 2027</div>
+            </div>
+            """, unsafe_allow_html=True)
+        else:
+            st.markdown(f"""
+            <div style="
+                background: linear-gradient(135deg, #FCE4EC 0%, #F8BBD0 55%, #F48FB1 100%);
+                border: 2px solid #EC407A;
+                border-radius: 16px;
+                padding: 14px 20px;
+                margin: 8px 0 12px 0;
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                flex-wrap: wrap;
+                gap: 10px;
+                box-shadow: 0 4px 12px rgba(233, 30, 99, 0.15);
+            ">
+                <div style="display: flex; align-items: center; gap: 12px;">
+                    <span style="font-size: 2rem;">🎯</span>
+                    <div>
+                        <div style="font-size: 0.85rem; font-weight: 700; color: #AD1457; letter-spacing: 0.4px;">LGS 2027'YE KALAN SÜRE (13 HAZİRAN 2027)</div>
+                        <div style="font-size: 0.9rem; font-weight: 600; color: #880E4F;">Her gün küçük bir adım, büyük başarılar getirir Berru! 💪</div>
+                    </div>
+                </div>
+                <div style="
+                    background: #880E4F;
+                    color: #FFFFFF;
+                    padding: 8px 18px;
+                    border-radius: 12px;
+                    text-align: center;
+                    min-width: 135px;
+                    box-shadow: 0 2px 6px rgba(136, 14, 79, 0.25);
+                ">
+                    <div style="font-size: 1.55rem; font-weight: 900; line-height: 1.1; color: #FFFFFF;">{days_left} GÜN</div>
+                    <div style="font-size: 0.75rem; font-weight: 600; color: #F8BBD0; margin-top: 2px;">{sub_detail}</div>
+                </div>
+            </div>
+            """, unsafe_allow_html=True)
+    elif days_left == 0:
+        st.markdown("""
+        <div style="
+            background: linear-gradient(135deg, #F8BBD0, #EC407A);
+            border: 2px solid #880E4F;
+            border-radius: 16px;
+            padding: 14px 18px;
+            text-align: center;
+            color: #FFFFFF;
+            font-weight: 800;
+            font-size: 1.1rem;
+            margin: 8px 0 12px 0;
+        ">
+            🌟 BUGÜN LGS GÜNÜ! Başarılar Berru, sana güveniyoruz! 💪🍀
+        </div>
+        """, unsafe_allow_html=True)
+
 # --- 7. ANA UYGULAMA ---
 def main_app():
     user = st.session_state["authenticated_user"]
@@ -1172,8 +1248,9 @@ def main_app():
             else: st.image("https://cdn-icons-png.flaticon.com/512/2942/2942813.png", width=100)
             
         st.write("---")
-        
 
+        if user == "Berru":
+            render_lgs_countdown(today, compact=True)
 
         st.write("---")
         
@@ -1489,7 +1566,10 @@ def main_app():
             active_student_filter = None
         else:
             active_student_filter = st.session_state.global_student_selection
-    
+
+    if user == "Berru" or active_student_filter == "Berru":
+        render_lgs_countdown(today, compact=False)
+
     st.divider()
 
     if not df.empty:
