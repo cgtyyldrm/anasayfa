@@ -804,7 +804,113 @@ def get_timer_elapsed_seconds():
     return accumulated
 
 
-def reset_timer_state():
+ACTIVE_TIMERS_FILE = os.path.join(script_dir, "active_timers.json")
+
+
+def _read_active_timers_disk():
+    if os.path.exists(ACTIVE_TIMERS_FILE):
+        try:
+            with open(ACTIVE_TIMERS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+    return {}
+
+
+def _write_active_timers_disk(data):
+    try:
+        tmp_path = ACTIVE_TIMERS_FILE + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp_path, ACTIVE_TIMERS_FILE)
+    except Exception:
+        pass
+
+
+def persist_timer_state(user=None):
+    """Persist active timer to both disk and browser cookie so disconnects/refreshes never reset it."""
+    u = user or st.session_state.get("authenticated_user")
+    if not u or not st.session_state.get("timer_active"):
+        return
+    payload = {
+        "user": u,
+        "timer_active": True,
+        "timer_running": bool(st.session_state.get("timer_running", False)),
+        "timer_start_time": st.session_state.get("timer_start_time"),
+        "timer_accumulated": int(st.session_state.get("timer_accumulated") or 0),
+        "temp_dogru": int(st.session_state.get("temp_dogru") or 0),
+        "temp_yanlis": int(st.session_state.get("temp_yanlis") or 0),
+        "temp_bos": int(st.session_state.get("temp_bos") or 0),
+        "reading_duration": int(st.session_state.get("reading_duration") or 15),
+        "current_task_info": st.session_state.get("current_task_info") or {},
+        "saved_at": time.time(),
+    }
+    all_timers = _read_active_timers_disk()
+    all_timers[u] = payload
+    _write_active_timers_disk(all_timers)
+    try:
+        safe_cookie_set("study_buddy_timer", json.dumps(payload, ensure_ascii=False), days=1)
+    except Exception:
+        pass
+
+
+def clear_persisted_timer(user=None):
+    u = user or st.session_state.get("authenticated_user")
+    if u:
+        all_timers = _read_active_timers_disk()
+        if u in all_timers:
+            all_timers.pop(u, None)
+            _write_active_timers_disk(all_timers)
+    safe_cookie_delete("study_buddy_timer")
+
+
+def restore_timer_state(user):
+    """Restore an in-progress timer if session_state was reset by a WebSocket reconnect or reload."""
+    if not user or st.session_state.get("timer_active") or st.session_state.get("_timer_explicitly_closed", False):
+        return False
+
+    saved = None
+    disk_timers = _read_active_timers_disk()
+    if user in disk_timers and isinstance(disk_timers[user], dict):
+        saved = disk_timers[user]
+    else:
+        raw_cookie = safe_cookie_get("study_buddy_timer")
+        if raw_cookie:
+            try:
+                parsed = json.loads(raw_cookie) if isinstance(raw_cookie, str) else raw_cookie
+                if isinstance(parsed, dict) and parsed.get("user") == user:
+                    saved = parsed
+            except Exception:
+                saved = None
+
+    if not saved or not saved.get("timer_active"):
+        return False
+
+    saved_at = float(saved.get("saved_at") or 0)
+    if saved_at > 0 and (time.time() - saved_at) > 12 * 3600:
+        clear_persisted_timer(user)
+        return False
+
+    task_info = saved.get("current_task_info") or {}
+    if not task_info.get("ders"):
+        return False
+
+    st.session_state.timer_active = True
+    st.session_state.timer_running = bool(saved.get("timer_running", False))
+    st.session_state.timer_start_time = saved.get("timer_start_time")
+    if st.session_state.timer_running and st.session_state.timer_start_time is None:
+        st.session_state.timer_start_time = saved_at or time.time()
+    st.session_state.timer_accumulated = max(0, int(saved.get("timer_accumulated") or 0))
+    st.session_state.temp_dogru = max(0, int(saved.get("temp_dogru") or 0))
+    st.session_state.temp_yanlis = max(0, int(saved.get("temp_yanlis") or 0))
+    st.session_state.temp_bos = max(0, int(saved.get("temp_bos") or 0))
+    st.session_state.reading_duration = max(5, int(saved.get("reading_duration") or 15))
+    st.session_state.current_task_info = task_info
+    return True
+
+
+def reset_timer_state(user=None):
     st.session_state.timer_active = False
     st.session_state.timer_running = False
     st.session_state.timer_start_time = None
@@ -813,8 +919,10 @@ def reset_timer_state():
     st.session_state.temp_yanlis = 0
     st.session_state.temp_bos = 0
     st.session_state.current_task_info = {}
+    st.session_state["_timer_explicitly_closed"] = True
     st.session_state.pop("reading_duration", None)
     st.session_state.pop("timer_just_finished", None)
+    clear_persisted_timer(user)
 
 
 def start_timer_session(task_info, running=False, accumulated=0, dogru=0, yanlis=0, bos=0):
@@ -826,7 +934,9 @@ def start_timer_session(task_info, running=False, accumulated=0, dogru=0, yanlis
     st.session_state.temp_yanlis = max(0, int(yanlis or 0))
     st.session_state.temp_bos = max(0, int(bos or 0))
     st.session_state.current_task_info = dict(task_info)
+    st.session_state["_timer_explicitly_closed"] = False
     st.session_state.pop("timer_just_finished", None)
+    persist_timer_state()
 
 def format_text_duration(seconds):
     seconds = int(seconds)
@@ -1044,6 +1154,9 @@ def main_app():
     user = st.session_state["authenticated_user"]
     parents = ["Baba", "Anne"]
     today = get_turkey_time()
+
+    # Bağlantı kopması veya sayfa yenilenmesi sonrası devam eden sayacı otomatik geri yükle
+    restore_timer_state(user)
     
     with st.sidebar:
         st.title(f"Profil: {user}")
@@ -1214,13 +1327,19 @@ def main_app():
                 c_input1, c_input2, c_input3 = st.columns(3)
                 with c_input1:
                     d_input = st.number_input("✅ Doğru", min_value=0, step=1, value=int(st.session_state.get("temp_dogru") or 0), key="timer_dogru_inp")
-                    st.session_state.temp_dogru = int(d_input)
+                    if int(d_input) != int(st.session_state.get("temp_dogru") or 0):
+                        st.session_state.temp_dogru = int(d_input)
+                        persist_timer_state(user)
                 with c_input2:
                     y_input = st.number_input("❌ Yanlış", min_value=0, step=1, value=int(st.session_state.get("temp_yanlis") or 0), key="timer_yanlis_inp")
-                    st.session_state.temp_yanlis = int(y_input)
+                    if int(y_input) != int(st.session_state.get("temp_yanlis") or 0):
+                        st.session_state.temp_yanlis = int(y_input)
+                        persist_timer_state(user)
                 with c_input3:
                     b_input = st.number_input("⚪ Boş", min_value=0, step=1, value=int(st.session_state.get("temp_bos") or 0), key="timer_bos_inp")
-                    st.session_state.temp_bos = int(b_input)
+                    if int(b_input) != int(st.session_state.get("temp_bos") or 0):
+                        st.session_state.temp_bos = int(b_input)
+                        persist_timer_state(user)
                 st.caption(f"Toplam Çözülen: **{st.session_state.temp_dogru + st.session_state.temp_yanlis + st.session_state.temp_bos}** (Doğru + Yanlış + Boş)")
             else:
                 st.info("Kitap okuma saati! Sessiz ve odaklanmış kalalım. 🤫")
@@ -1233,6 +1352,7 @@ def main_app():
                         st.session_state.timer_accumulated = int(get_timer_elapsed_seconds())
                         st.session_state.timer_start_time = None
                         st.session_state.timer_running = False
+                        persist_timer_state(user)
                         rerun_app()
                 else:
                     btn_text = "▶️ Başla" if (st.session_state.timer_accumulated or 0) == 0 else "▶️ Devam Et"
@@ -1240,6 +1360,7 @@ def main_app():
                         if st.button(btn_text, type="primary", use_container_width=True, key="timer_resume_btn"):
                             st.session_state.timer_start_time = time.time()
                             st.session_state.timer_running = True
+                            persist_timer_state(user)
                             rerun_app()
 
             with col_btn2:
